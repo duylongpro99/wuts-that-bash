@@ -108,7 +108,7 @@ Post this as the first comment the moment the launch goes live.
 > It's free and open source (MIT). I'd love to hear what you think, especially which shell you'd
 > want next and what your most-retyped command is. 🙏
 >
-> GitHub: https://github.com/duylongpro99/wuts-that-bash · Site: https://wib.pages.dev/
+> GitHub: https://github.com/duylongpro99/wuts-that-bash · Site: https://wib.longdaobk17.workers.dev/
 
 ## Short posts for launch day
 

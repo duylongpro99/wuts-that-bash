@@ -6,6 +6,10 @@ available at `site/index_old.html` (served as `/index_old.html`). Cloudflare Pag
 `site/` folder as is. Their download links point at assets of a GitHub Release (see
 `.github/workflows/release.yml`), so a release must exist before the page goes live.
 
+The live page is <https://wib.longdaobk17.workers.dev/>. It runs as the Cloudflare Worker `wib`, connected to the GitHub
+repository: every push to `master` deploys it, and the commit shows a "Workers Builds: wib" check. The steps below
+set up a new Pages project instead, which gets a `pages.dev` address.
+
 | Setting | Value |
 |---|---|
 | Repository | `duylongpro99/wuts-that-bash` |
@@ -63,11 +67,11 @@ Deploying with `--branch` set to anything other than `master` creates a preview 
 
 ## Verify
 
-Replace `wib.pages.dev` with your URL.
+For another project, replace the host with its URL.
 
 ```sh
-curl -fsS -o /dev/null -w "%{http_code}\n" https://wib.pages.dev/                   # expect 200
-curl -fsS https://wib.pages.dev/ | grep -o 'releases/download/v[0-9.]*' | sort -u    # expect the current tag only
+curl -fsS -o /dev/null -w "%{http_code}\n" https://wib.longdaobk17.workers.dev/                   # expect 200
+curl -fsS https://wib.longdaobk17.workers.dev/ | grep -o 'releases/download/v[0-9.]*' | sort -u    # expect the current tag only
 curl -fsSL -o /dev/null -w "%{http_code}\n" \
   https://github.com/duylongpro99/wuts-that-bash/releases/download/v0.4.0/wib-aarch64-apple-darwin.tar.gz  # expect 200
 ```
