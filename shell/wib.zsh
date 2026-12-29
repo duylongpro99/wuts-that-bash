@@ -8,6 +8,9 @@
 # falls back to its previous widget when the list is not in play. The other list keys
 # (↑, Tab, Space, Enter) live in the `wib-nav` keymap, which is active only while
 # a row is selected, so Ctrl-R, completion and history keys keep working.
+#
+# The list starts with WIB_LIMIT commands. When more match, a last row, "load more …",
+# can be selected like a command: Enter on it adds another WIB_LIMIT commands.
 
 [[ -o interactive ]] || return 0
 [[ -n ${_wib_bin-} ]] || return 0
@@ -29,6 +32,8 @@ is-at-least 5.9 && _wib_memo=' memo=wib'
 typeset -g  _wib_state=typing
 typeset -gi _wib_sel=0
 typeset -ga _wib_items=()
+typeset -gi _wib_mouse_on=0     # 1 while the terminal is asked to report clicks
+typeset -gi _wib_more=0         # 1 when a "load more" row follows the items
 typeset -g  _wib_last_buffer=$'\0'
 typeset -g  _wib_tail=''        # text wib appended to POSTDISPLAY
 typeset -g  _wib_goal=''        # command being filled word by word (Shift+Tab)
@@ -95,7 +100,21 @@ _wib_clear_display() {
   fi
 }
 
+# With WIB_MOUSE=1, have the terminal report clicks, but only while the
+# "load more" row is drawn: reporting takes selection and scrolling away from it.
+_wib_mouse_report() {
+  if [[ ${WIB_MOUSE-} == 1 && $1 == on ]]; then
+    # Sent on every draw: a program run from a widget (fzf) may have turned it off.
+    _wib_mouse_on=1
+    print -n '\e[?1000h\e[?1006h' > $TTY
+  elif (( _wib_mouse_on )); then
+    _wib_mouse_on=0
+    print -n '\e[?1006l\e[?1000l' > $TTY
+  fi
+}
+
 _wib_render() {
+  if (( _wib_more )) && _wib_list_visible; then _wib_mouse_report on; else _wib_mouse_report off; fi
   setopt localoptions no_ksh_arrays no_sh_word_split
   _wib_clear_display
   [[ $_wib_state == hidden ]] && return
@@ -115,6 +134,12 @@ _wib_render() {
     hl+=( "$start $(( start + ${#line} )) $( (( i == _wib_sel )) && print standout || print fg=244 )$_wib_memo" )
     text+=$'\n'$line
   done
+  if (( _wib_more )); then
+    if _wib_on_more; then line='› load more …'; else line='  load more …'; fi
+    start=$(( offset + ${#text} + 1 ))
+    hl+=( "$start $(( start + ${#line} )) $( _wib_on_more && print standout || print fg=244 )$_wib_memo" )
+    text+=$'\n'$line
+  fi
   _wib_tail=$text
   POSTDISPLAY+=$text
   region_highlight+=( "${hl[@]}" )
@@ -144,20 +169,48 @@ _wib_should_fetch() {
 
 _wib_fetch() {
   _wib_items=()
+  _wib_more=0
   if [[ -z $BUFFER && -n $_wib_fix ]]; then
     _wib_items=( "$_wib_fix" )
     return
   fi
   _wib_should_fetch || return
+  _wib_query "${WIB_LIMIT:-3}"
+}
+
+# Fill the list with the best $1 matches for the line. Asking for one extra
+# tells whether "load more" has anything to load. A failed or empty lookup
+# leaves the list as it was.
+_wib_query() {
+  [[ $1 == <1-> ]] || return
   local out REPLY input=$BUFFER
-  local -a mode=()
+  local -a mode=() found=()
+  integer want=$1
   _wib_keywords && mode=( --keywords ) input=$REPLY
   # The input goes through the environment, which other users cannot read in
   # `ps`, and costs no extra process per keystroke.
   out=$(WIB_INPUT=$input _wib_run query -0 --input-env --cwd "$PWD" --period "${WIB_PERIOD:-30d}" \
-        --limit "${WIB_LIMIT:-3}" "${mode[@]}" 2>/dev/null) || return
-  _wib_items=( "${(@0)out}" )
-  _wib_items=( "${(@)_wib_items:#}" )
+        --limit $(( want + 1 )) "${mode[@]}" 2>/dev/null) || return
+  found=( "${(@0)out}" )
+  found=( "${(@)found:#}" )
+  (( ${#found} )) || return
+  _wib_items=( "${(@)found[1,want]}" )
+  _wib_more=$(( ${#found} > want && want < LINES - 4 ))   # leave room for the prompt
+}
+
+# Is the "load more" row selected?
+_wib_on_more() {
+  (( _wib_more && _wib_sel == ${#_wib_items} + 1 ))
+}
+
+# Add another WIB_LIMIT commands and select the first new one.
+_wib_load_more() {
+  setopt localoptions no_ksh_arrays no_sh_word_split
+  integer had=${#_wib_items} max=$(( LINES - 4 ))
+  integer want=$(( had + ${WIB_LIMIT:-3} ))
+  _wib_query $(( want < max ? want : max ))
+  _wib_sel=$(( had < ${#_wib_items} ? had + 1 : ${#_wib_items} ))
+  _wib_render
 }
 
 _wib_leave_nav() {
@@ -200,11 +253,13 @@ _wib_line_init() {
   _wib_state=typing
   _wib_sel=0
   _wib_items=()
+  _wib_more=0
   _wib_goal=''
   _wib_goal_buffer=''
   _wib_last_buffer=$'\0'
   _wib_tail=''
   _wib_slot_pending=()
+  _wib_mouse_report off   # Ctrl-C ends a line without line-finish
   _wib_leave_nav
   _wib_wrap_autosuggest
   # The prompt is drawn before line-init, so show a correction now, not on the first key.
@@ -214,6 +269,7 @@ _wib_line_init() {
 
 _wib_line_finish() {
   _wib_fix=''
+  _wib_mouse_report off
   _wib_clear_display
   _wib_leave_nav
   zle -R
@@ -255,14 +311,57 @@ _wib_to_typing() {
   _wib_leave_nav
 }
 
+_wib_enter_nav() {
+  _wib_state=navigating
+  _wib_make_nav_keymap
+  zle -K wib-nav
+}
+
+# Read keys up to one of the characters $1 into REPLY.
+_wib_read_until() {
+  local c
+  REPLY=''
+  while (( ${#REPLY} < 32 )) && read -k 1 -t 0.3 c; do
+    REPLY+=$c
+    [[ $c == [$1] ]] && return 0
+  done
+  return 1
+}
+
+# A mouse report, ESC [ < button ; column ; row, then M (press) or m (release).
+# Releasing the left button on the "load more" row loads more. Acting on the
+# release means no other report is on its way when the terminal is asked where
+# the cursor is.
+_wib_click() {
+  setopt localoptions no_ksh_arrays no_sh_word_split extended_glob
+  local REPLY line
+  _wib_read_until Mm || return 0
+  [[ $REPLY == '0;'<->';'<->m ]] || return 0
+  (( _wib_more )) && _wib_list_visible || return 0
+  integer clicked=${${REPLY%m}##*;} row col cells
+  print -n '\e[6n' > $TTY
+  _wib_read_until R || return 0
+  [[ $REPLY == $'\e['<->';'<->R ]] || return 0
+  row=${${REPLY#??}%%;*}
+  col=$(( ${${REPLY%R}##*;} - 1 ))
+  # Walk from the cursor to the last line drawn, counting wrapped lines.
+  local -a lines=( "${(@f)${:-${BUFFER[CURSOR+1,-1]}$POSTDISPLAY}}" )
+  for line in "${(@)lines[1,-2]}"; do
+    cells=$(( col + ${(m)#line} ))
+    row+=$(( cells > 0 ? (cells - 1) / COLUMNS + 1 : 1 ))
+    col=0
+  done
+  (( clicked == row )) || return 0
+  [[ $_wib_state == navigating ]] || _wib_enter_nav
+  _wib_load_more
+}
+
 # ↓ in main: start navigating when the list is visible, else the old widget.
 _wib_down() {
   setopt localoptions no_ksh_arrays no_sh_word_split
   if _wib_list_visible && _wib_should_fetch; then
-    _wib_state=navigating
+    _wib_enter_nav
     _wib_sel=1
-    _wib_make_nav_keymap
-    zle -K wib-nav
     _wib_render
   else
     _wib_call_orig
@@ -286,7 +385,7 @@ _wib_make_nav_keymap() {
 # wib-nav can outlive navigation (Ctrl-R restores the keymap it started in).
 # Then hand the key back to main untouched.
 _wib_nav_active() {
-  [[ $_wib_state == navigating ]] && (( _wib_sel > 0 && _wib_sel <= ${#_wib_items} )) && return 0
+  [[ $_wib_state == navigating ]] && (( _wib_sel > 0 && _wib_sel <= ${#_wib_items} + _wib_more )) && return 0
   _wib_to_typing
   zle -U -- "$KEYS"
   return 1
@@ -295,7 +394,7 @@ _wib_nav_active() {
 # The widgets below are bound only in wib-nav (a row is selected).
 _wib_nav_down() {
   _wib_nav_active || return 0
-  _wib_sel=$(( _wib_sel % ${#_wib_items} + 1 ))
+  _wib_sel=$(( _wib_sel % (${#_wib_items} + _wib_more) + 1 ))
   _wib_render
 }
 
@@ -312,6 +411,7 @@ _wib_nav_up() {
 _wib_nav_tab() {
   setopt localoptions no_ksh_arrays
   _wib_nav_active || return 0
+  _wib_on_more && { _wib_load_more; return }
   local cmd=${_wib_items[_wib_sel]}
   _wib_to_typing
   _wib_fill "$cmd"
@@ -320,6 +420,7 @@ _wib_nav_tab() {
 _wib_nav_enter() {
   setopt localoptions no_ksh_arrays
   _wib_nav_active || return 0
+  _wib_on_more && { _wib_load_more; return }
   local cmd=${_wib_items[_wib_sel]}
   _wib_to_typing
   _wib_fill "$cmd"
@@ -395,6 +496,7 @@ _wib_slot() {
 _wib_nav_slot() {
   setopt localoptions no_ksh_arrays
   _wib_nav_active || return 0
+  _wib_on_more && { _wib_load_more; return }
   local cmd=${_wib_items[_wib_sel]}
   _wib_to_typing
   _wib_fill "$cmd"
@@ -423,6 +525,7 @@ _wib_word_end() {
 
 _wib_word() {
   setopt localoptions no_ksh_arrays no_sh_word_split
+  _wib_on_more && { _wib_load_more; return }
   local goal=''
   # Keep the locked command while the buffer is still exactly what we last filled.
   if [[ -n $_wib_goal && $BUFFER == "$_wib_goal_buffer" ]]; then
@@ -516,7 +619,7 @@ _wib_bind_main() {
 
 () {
   local w
-  for w in _wib_down _wib_word _wib_dismiss _wib_slot _wib_nav_slot \
+  for w in _wib_click _wib_down _wib_word _wib_dismiss _wib_slot _wib_nav_slot \
            _wib_nav_down _wib_nav_up _wib_nav_tab _wib_nav_enter _wib_nav_space _wib_nav_dismiss; do
     zle -N $w
   done
@@ -525,6 +628,7 @@ _wib_bind_main() {
   _wib_bind_main _wib_word    '^[[Z'
   _wib_bind_main _wib_dismiss '^[' '^G'
   _wib_bind_main _wib_slot    '^]'
+  _wib_bind_main _wib_click   '^[[<'
 
   _wib_make_nav_keymap
 

@@ -306,6 +306,62 @@ check "doctor: reports the keys bound to wib" 0 $?
 [[ $out != *$'\n'"fail "* && $out != *$'\r'"fail "* ]]; check "doctor: no failed check" 0 $?
 reset_line
 
+# ---------------------------------------------------------------- load more
+
+downs() { repeat $1 send $'\e[B' }
+highlights() { send $'\C-x\C-h'; REPLY=${${out##*HL\{\{}%%\}\}*} }
+
+start_shell '' 'make m'{1..8}
+send 'make'; screen=$out; probe
+check "more: the list starts with 3 commands" "make|typing|3" "$REPLY"
+[[ $screen == *"load more"* ]]; check "more: the row is drawn" 0 $?
+downs 4; send $'\r'; probe
+check "more: enter on the row adds 3, runs nothing" "make|navigating|6" "$REPLY"
+highlights; check "more: 6 commands and the row are drawn" "7|wib-nav" "$REPLY"
+downs 3; send $'\t'; probe
+check "more: tab on the row loads the rest" "make|navigating|8" "$REPLY"
+highlights; check "more: no row when nothing is left" "8|wib-nav" "$REPLY"
+send $'\t'; buffer
+check "more: the first new command is selected" "make m7" "$REPLY"
+reset_line; send 'make'; downs 4; send $'\e[Z'; probe
+check "more: shift+tab on the row loads more" "make|navigating|6" "$REPLY"
+send ' '; send ' '; probe
+check "more: typing starts again from 3" "make |typing|3" "$REPLY"
+downs 5; send $'\t'; buffer
+check "more: down from the row wraps to the first command" "make m1" "$REPLY"
+reset_line; send 'WIB_LIMIT=2'; send $'\r'; more
+send 'make'; downs 3; send $'\r'; probe
+check "more: WIB_LIMIT sets the step" "make|navigating|4" "$REPLY"
+reset_line; send 'WIB_LIMIT=3 LINES=9'; send $'\r'; more
+send 'make'; downs 4; send $'\r'; probe
+check "more: the list stops growing at the window height" "make|navigating|5" "$REPLY"
+highlights; check "more: no row when the window is full" "5|wib-nav" "$REPLY"
+reset_line
+
+# Clicks. The harness plays the terminal: after a click it answers the cursor
+# position query with row 10, so 3 commands put "load more" on row 14.
+raw() { zpty -w -n wt "$1"; sleep 0.3; raw=''; local c; while zpty -r -t wt c '?'; do raw+=$c; done }
+on=$'\e[?1000h' off=$'\e[?1000l'
+start_shell '' 'make m'{1..8}
+raw 'make'; [[ $raw != *"$on"* ]]; check "mouse: off by default" 0 $?
+start_shell 'WIB_MOUSE=1
+_wib_test_mouse() { zle -M "MOUSE{{$_wib_mouse_on}}" }
+zle -N _wib_test_mouse; bindkey "^X^T" _wib_test_mouse' 'make m'{1..8}
+raw 'gi'; [[ $raw != *"$on"* ]]; check "mouse: not taken when there is nothing to load" 0 $?
+reset_line; raw 'make'; [[ $raw == *"$on"* ]]; check "mouse: taken while the row is shown" 0 $?
+send $'\e[<0;5;14M'; send $'\e[<0;5;14m\e[10;13R'; probe
+check "mouse: a click on the row loads more" "make|navigating|6" "$REPLY"
+send $'\e[<0;5;12M'; send $'\e[<0;5;12m\e[10;13R'; probe
+check "mouse: a click elsewhere does nothing" "make|navigating|6" "$REPLY"
+send $'\e[<64;5;17M'; probe
+check "mouse: the wheel does nothing" "make|navigating|6" "$REPLY"
+raw $'\C-g'; [[ $raw == *"$off"* ]]; check "mouse: given back when the list is hidden" 0 $?
+# zpty loses output around Ctrl-C, so ask the shell, before and after.
+mouse_on() { send $'\C-x\C-t'; REPLY=${${out##*MOUSE\{\{}%%\}\}*} }
+reset_line; send 'make'; mouse_on; before=$REPLY; send $'\C-c'; more; mouse_on
+check "mouse: given back after ctrl-c" "1 0" "$before $REPLY"
+send 'make'; raw $'\r'; [[ $raw == *"$off"* ]]; check "mouse: given back before a command runs" 0 $?
+
 # ---------------------------------------------------------------- template slots
 
 runs=( 'docker run -p 8080:80 nginx:1.25' 'docker run -p 9090:80 nginx:1.24' )
