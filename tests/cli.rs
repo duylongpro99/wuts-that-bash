@@ -397,7 +397,10 @@ fn wib_stdin(sb: &Sandbox, args: &[&str], input: &str, env: &[(&str, &str)]) -> 
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    // wib may refuse its arguments and exit before it reads stdin.
+    if let Err(e) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+    }
     let out = child.wait_with_output().unwrap();
     (String::from_utf8(out.stdout).unwrap(), out.status.code().unwrap_or(-1))
 }
